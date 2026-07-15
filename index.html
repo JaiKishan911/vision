@@ -1,0 +1,222 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Local Voice AI Assistant</title>
+    <style>
+        :root {
+            --bg-main: #131314;
+            --bg-sidebar: #1e1f20;
+            --text-primary: #e3e3e3;
+            --bubble-user: #2a2b2d;
+            --bubble-ai: #131314;
+            --accent-blue: #a8c7fa;
+        }
+        body { margin: 0; font-family: sans-serif; background: var(--bg-main); color: var(--text-primary); display: flex; height: 100vh; overflow: hidden; }
+        .sidebar { width: 260px; background: var(--bg-sidebar); padding: 20px; border-right: 1px solid #303132; display: flex; flex-direction: column; }
+        .sidebar h3 { margin-top: 0; color: #9aa0a6; font-size: 14px; letter-spacing: 0.5px; }
+        .new-chat-btn { background: #3c4043; color: white; border: none; padding: 10px; border-radius: 8px; cursor: pointer; margin-bottom: 15px; width: 100%; font-weight: bold; }
+        .new-chat-btn:hover { background: #4f5357; }
+        .session-list { list-style: none; padding: 0; margin: 0; flex: 1; overflow-y: auto; }
+        .session-item { padding: 12px; border-radius: 8px; cursor: pointer; margin-bottom: 5px; font-size: 14px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; color: #c4c7c5; }
+        .session-item:hover { background: #2d2f31; }
+        .session-item.active { background: #004a77; color: var(--accent-blue); font-weight: bold; }
+        
+        .main-chat { flex: 1; display: flex; flex-direction: column; }
+        .chat-header { padding: 15px 30px; border-bottom: 1px solid #303132; display: flex; justify-content: space-between; align-items: center; }
+        .status { padding: 5px 12px; border-radius: 20px; font-size: 12px; background: #3c4043; }
+        .chat-feed { flex: 1; padding: 30px; overflow-y: auto; display: flex; flex-direction: column; gap: 20px; }
+        .bubble { max-width: 70%; padding: 14px 18px; border-radius: 18px; line-height: 1.5; font-size: 15px; }
+        .user-bubble { background: var(--bubble-user); align-self: flex-end; }
+        .ai-bubble { background: var(--bubble-ai); align-self: flex-start; border: 1px solid #303132; }
+        .chat-controls { padding: 20px; display: flex; flex-direction: column; align-items: center; background: var(--bg-main); }
+        .input-wrapper { display: flex; width: 100%; max-width: 700px; background: #202124; border-radius: 30px; padding: 5px 15px; align-items: center; box-shadow: 0 1px 3px rgba(0,0,0,0.2); }
+        input { flex: 1; background: none; border: none; color: white; padding: 12px; outline: none; font-size: 15px; }
+        button { background: none; border: none; font-size: 20px; cursor: pointer; }
+        .preview-box { display: flex; flex-direction: column; align-items: center; margin-bottom: 10px; }
+        video, canvas { display: none; max-width: 240px; border-radius: 12px; border: 2px solid var(--accent-blue); }
+    </style>
+</head>
+<body>
+    <aside class="sidebar">
+        <button class="new-chat-btn" id="newChatBtn">+ New Session</button>
+        <h3>Recent Stories</h3>
+        <ul id="historyList" class="session-list"></ul>
+    </aside>
+
+    <main class="main-chat">
+        <header class="chat-header">
+            <h2 id="headerTitle">Local Assistant</h2>
+            <div id="statusIndicator" class="status">Idle</div>
+        </header>
+
+        <div class="chat-feed" id="chatFeed"></div>
+
+        <footer class="chat-controls">
+            <div class="preview-box">
+                <video id="cameraView" autoplay playsinline></video>
+                <canvas id="canvas"></canvas>
+            </div>
+            <div class="input-wrapper">
+                <input type="text" id="textInput" placeholder="Ask a question or show me an object..." />
+                <button id="micBtn">🎤</button>
+            </div>
+        </footer>
+    </main>
+
+    <script>
+        const chatFeed = document.getElementById('chatFeed');
+        const textInput = document.getElementById('textInput');
+        const micBtn = document.getElementById('micBtn');
+        const statusInd = document.getElementById('statusIndicator');
+        const historyList = document.getElementById('historyList');
+        const newChatBtn = document.getElementById('newChatBtn');
+        const headerTitle = document.getElementById('headerTitle');
+        const cameraView = document.getElementById('cameraView');
+        const canvas = document.getElementById('canvas');
+        
+        let currentSessionId = "";
+        let stream = null;
+
+        window.addEventListener('pywebviewready', async function() {
+            await reloadSidebar();
+            // Load the last session or create a new one automatically
+            const sessions = await pywebview.api.get_all_sessions();
+            if (sessions.length > 0) {
+                switchSession(sessions[sessions.length - 1].id, sessions[sessions.length - 1].title);
+            } else {
+                handleNewSession();
+            }
+        });
+
+        async function reloadSidebar() {
+            historyList.innerHTML = '';
+            const sessions = await pywebview.api.get_all_sessions();
+            // Reverse list to show newest on top
+            sessions.slice().reverse().forEach(session => {
+                const li = document.createElement('li');
+                li.className = `session-item ${session.id === currentSessionId ? 'active' : ''}`;
+                li.innerText = session.title;
+                li.onclick = () => switchSession(session.id, session.title);
+                historyList.appendChild(li);
+            });
+        }
+
+        async function switchSession(id, title) {
+            currentSessionId = id;
+            headerTitle.innerText = title;
+            chatFeed.innerHTML = '';
+            
+            const messages = await pywebview.api.get_session_history(id);
+            messages.forEach(msg => {
+                appendBubble(msg.user, 'user-bubble');
+                appendBubble(msg.ai, 'ai-bubble');
+            });
+            
+            // Recalculate active state classes in sidebar list
+            Array.from(historyList.children).forEach(child => {
+                child.classList.remove('active');
+            });
+            await reloadSidebar();
+        }
+
+        async function handleNewSession() {
+            const newSession = await pywebview.api.create_new_session();
+            await switchSession(newSession.id, newSession.title);
+        }
+
+        newChatBtn.addEventListener('click', handleNewSession);
+
+        micBtn.addEventListener('click', async () => {
+            statusInd.innerText = 'Listening...';
+            const text = await pywebview.api.listen_to_mic();
+            statusInd.innerText = 'Idle';
+            
+            if (text && !text.includes("Microphone error:")) {
+                textInput.value = text;
+                handleSend(text);
+                textInput.value = '';
+            }
+        });
+
+        textInput.addEventListener('keydown', (e) => {
+            if (e.key === 'Enter' && textInput.value.trim() !== '') {
+                handleSend(textInput.value.trim());
+                textInput.value = '';
+            }
+        });
+
+        // Context Evaluation Logic Array
+        function requiresVisionContext(text) {
+            const lowerText = text.toLowerCase();
+            const visionKeywords = [
+                'in my hand', 'front of me', 'holding', 'what is this', 
+                'look at', 'open camera', 'see this', 'show you', 'this object', 'behind me'
+            ];
+            return visionKeywords.some(keyword => lowerText.includes(keyword));
+        }
+
+        async function handleSend(text) {
+            appendBubble(text, 'user-bubble');
+            statusInd.innerText = 'Processing...';
+            let response = '';
+
+            try {
+                // True Context Aware check matching user intent
+                if (requiresVisionContext(text)) {
+                    statusInd.innerText = 'Opening Camera...';
+                    const imageData = await captureImage();
+                    statusInd.innerText = 'Analyzing Image...';
+                    response = await pywebview.api.process_vision(text, imageData);
+                } else {
+                    response = await pywebview.api.process_chat(text);
+                }
+                
+                appendBubble(response, 'ai-bubble');
+                
+                // Save interaction to current session structure and check for title update
+                const updatedTitle = await pywebview.api.save_chat_msg(currentSessionId, text, response);
+                if (headerTitle.innerText !== updatedTitle) {
+                    headerTitle.innerText = updatedTitle;
+                }
+                await reloadSidebar();
+                
+                // Speak out the final response
+                await pywebview.api.speak_out(response);
+                
+            } catch (err) {
+                appendBubble("System error encountered: " + err, 'ai-bubble');
+            }
+            statusInd.innerText = 'Idle';
+        }
+
+        async function captureImage() {
+            cameraView.style.display = 'block';
+            stream = await navigator.mediaDevices.getUserMedia({ video: { width: 640, height: 480 } });
+            cameraView.srcObject = stream;
+            
+            await new Promise(resolve => cameraView.onloadedmetadata = resolve);
+            // Give webcam 500ms to auto-adjust exposure and focus automatically
+            await new Promise(resolve => setTimeout(resolve, 500));
+            
+            canvas.width = cameraView.videoWidth;
+            canvas.height = cameraView.videoHeight;
+            canvas.getContext('2d').drawImage(cameraView, 0, 0);
+            const dataUrl = canvas.toDataURL('image/jpeg');
+            
+            stream.getTracks().forEach(track => track.stop());
+            cameraView.style.display = 'none';
+            return dataUrl;
+        }
+
+        function appendBubble(text, className) {
+            const div = document.createElement('div');
+            div.className = `bubble ${className}`;
+            div.innerText = text;
+            chatFeed.appendChild(div);
+            chatFeed.scrollTop = chatFeed.scrollHeight;
+        }
+    </script>
+</body>
+</html>
